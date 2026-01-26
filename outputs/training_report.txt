@@ -2,18 +2,18 @@
 TRUTHLENS TRAINING REPORT
 ======================================================================
 
-Generated: 2026-01-21 23:43:10
-Training Time: 8.81 seconds
+Generated: 2026-01-26 18:07:51
+Training Time: 29.75 seconds
 
 ----------------------------------------------------------------------
 MODEL PERFORMANCE METRICS
 ----------------------------------------------------------------------
 
-Accuracy:  0.1042 (10.42%)
-Precision: 0.1200 (12.00%)
-Recall:    0.1250 (12.50%)
-F1 Score:  0.1224 (12.24%)
-ROC AUC:   0.0312 (3.12%)
+Accuracy:  0.9543 (95.43%)
+Precision: 0.7908 (79.08%)
+Recall:    0.9654 (96.54%)
+F1 Score:  0.8695 (86.95%)
+ROC AUC:   0.9872 (98.72%)
 
 ----------------------------------------------------------------------
 CONFUSION MATRIX
@@ -21,8 +21,8 @@ CONFUSION MATRIX
 
                  Predicted
                  Real    Fake
-Actual Real         2      22
-       Fake        21       3
+Actual Real      1915      96
+       Fake        13     363
 
 ----------------------------------------------------------------------
 CLASSIFICATION REPORT
@@ -30,12 +30,12 @@ CLASSIFICATION REPORT
 
               precision    recall  f1-score   support
 
-        Real       0.09      0.08      0.09        24
-        Fake       0.12      0.12      0.12        24
+        Real       0.99      0.95      0.97      2011
+        Fake       0.79      0.97      0.87       376
 
-    accuracy                           0.10        48
-   macro avg       0.10      0.10      0.10        48
-weighted avg       0.10      0.10      0.10        48
+    accuracy                           0.95      2387
+   macro avg       0.89      0.96      0.92      2387
+weighted avg       0.96      0.95      0.96      2387
 
 ======================================================================
 END OF REPORT

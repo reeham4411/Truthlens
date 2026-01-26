@@ -16,8 +16,11 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 os.makedirs(OUTPUTS_DIR, exist_ok=True)
 
 # Dataset Configuration
-FAKE_NEWS_FILE = os.path.join(DATA_DIR, "PolitiFact_fake_news_content.csv")
-REAL_NEWS_FILE = os.path.join(DATA_DIR, "PolitiFact_real_news_content.csv")
+DATASET_FILE = os.path.join(DATA_DIR, "pakistani_dataset_consolidated.csv")
+
+# Legacy paths (kept for backwards compatibility)
+FAKE_NEWS_FILE = DATASET_FILE
+REAL_NEWS_FILE = DATASET_FILE
 
 # Text Processing Configuration
 MAX_TEXT_LENGTH = 512  # Maximum tokens for transformer models
@@ -33,6 +36,60 @@ MODEL_CONFIG = {
     "epochs": 3,
     "test_size": 0.2,
     "random_state": 42,
+}
+
+# Textual Rating Categories (from Pakistani dataset)
+# Maps various ratings to risk levels
+RATING_CATEGORIES = {
+    # High risk (Fake/False)
+    "false": 1.0,
+    "pants on fire": 1.0,
+    "fake": 1.0,
+    "pants on fire!": 1.0,
+    
+    # Medium-High risk (Mostly False/Misleading)
+    "misleading": 0.8,
+    "mostly false": 0.8,
+    "barely true": 0.7,
+    
+    # Medium risk (Half True/Mixed)
+    "half true": 0.5,
+    "half-true": 0.5,
+    "mixture": 0.5,
+    "partially true": 0.5,
+    "partially false": 0.5,
+    
+    # Low-Medium risk (Mostly True)
+    "mostly true": 0.3,
+    
+    # Low risk (True)
+    "true": 0.0,
+    "correct": 0.0,
+    
+    # Special categories
+    "satire": 0.6,  # Satire can be misleading if taken seriously
+    "unverified": 0.5,
+    "unproven": 0.5,
+}
+
+# Binary classification mapping
+BINARY_LABEL_MAPPING = {
+    # Fake (1)
+    "false": 1,
+    "pants on fire": 1,
+    "pants on fire!": 1,
+    "fake": 1,
+    "misleading": 1,
+    "mostly false": 1,
+    "barely true": 1,
+    "satire": 1,
+    
+    # Real (0)
+    "true": 0,
+    "correct": 0,
+    "mostly true": 0,
+    "half true": 0,
+    "half-true": 0,
 }
 
 # Emotion Categories (based on Ekman's basic emotions)

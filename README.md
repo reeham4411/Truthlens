@@ -93,6 +93,21 @@ streamlit run app.py
 
 The dashboard will open at `http://localhost:8501`
 
+## 📊 Dataset
+
+TruthLens uses the **Pakistani Fact-Check Dataset** (`pakistani_dataset_consolidated.csv`) containing ~29,000+ fact-checked claims from multiple Pakistani and South Asian fact-checking organizations.
+
+### Rating Categories
+
+| Rating                   | Risk Level        | Binary Label |
+| ------------------------ | ----------------- | ------------ |
+| False, Pants on Fire     | High (1.0)        | Fake (1)     |
+| Misleading, Mostly False | Medium-High (0.8) | Fake (1)     |
+| Half True, Mixture       | Medium (0.5)      | Real (0)     |
+| Mostly True              | Low-Medium (0.3)  | Real (0)     |
+| True, Correct            | Low (0.0)         | Real (0)     |
+| Satire                   | Medium (0.6)      | Fake (1)     |
+
 ---
 
 ## 📁 Project Structure

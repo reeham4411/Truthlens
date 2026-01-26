@@ -5,12 +5,61 @@ to generate comprehensive risk assessments
 """
 
 import numpy as np
+import re
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
 import json
 
 from config import RISK_WEIGHTS, EMOTION_RISK_MULTIPLIERS, RISK_LEVELS
+
+
+def detect_scam_indicators(text: str) -> Dict:
+    """
+    Detect financial scam and misinformation indicators in text
+    """
+    if not isinstance(text, str):
+        return {'scam_score': 0.0, 'indicators': []}
+    
+    text_lower = text.lower()
+    indicators = []
+    score = 0.0
+    
+    # Financial/Investment scam patterns
+    if re.search(r'(invest|earn|make)\s*(money|rs|lakh|crore|\d+)', text_lower):
+        indicators.append("Investment/money-making claims")
+        score += 0.25
+    
+    if re.search(r'(quantum\s*ai|trading\s*platform|crypto|bitcoin)', text_lower):
+        indicators.append("Cryptocurrency/AI trading scam keywords")
+        score += 0.3
+    
+    if re.search(r'(government|parliament|pm|state).*?(scheme|backing|official|grant)', text_lower):
+        indicators.append("Fake government scheme claims")
+        score += 0.25
+    
+    if re.search(r'(rs\.?|rupee)\s*\d+.*(lakh|crore|thousand)', text_lower):
+        indicators.append("Specific monetary claims")
+        score += 0.2
+    
+    if re.search(r'(guaranteed|100%|risk.?free|double\s*your)', text_lower):
+        indicators.append("Unrealistic guarantees")
+        score += 0.25
+    
+    # Sensationalism patterns  
+    if re.search(r'(shocking|unbelievable|you\s*won\'?t\s*believe|secret|exposed)', text_lower):
+        indicators.append("Sensationalist language")
+        score += 0.15
+    
+    # Urgency tactics
+    if re.search(r'(limited\s*time|act\s*now|hurry|last\s*chance|expires?)', text_lower):
+        indicators.append("Urgency/pressure tactics")
+        score += 0.15
+    
+    return {
+        'scam_score': min(score, 1.0),
+        'indicators': indicators
+    }
 
 
 class RiskLevel(Enum):
@@ -36,7 +85,7 @@ class RiskAssessment:
     
     def to_dict(self) -> Dict:
         """Convert to dictionary"""
-        return {
+        result = {
             'text_preview': self.text[:200] + '...' if len(self.text) > 200 else self.text,
             'fake_news_probability': round(self.fake_news_probability, 4),
             'fake_news_prediction': 'FAKE' if self.fake_news_prediction == 1 else 'REAL',
@@ -47,6 +96,13 @@ class RiskAssessment:
             'risk_factors': self.risk_factors,
             'recommendations': self.recommendations
         }
+        # Add scam detection info if present
+        if 'scam_score' in self.risk_factors:
+            result['scam_detection'] = {
+                'scam_score': round(self.risk_factors.get('scam_score', 0), 4),
+                'indicators': self.risk_factors.get('scam_indicators', [])
+            }
+        return result
     
     def to_json(self) -> str:
         """Convert to JSON string"""
@@ -154,9 +210,16 @@ class RiskScorer:
     def generate_recommendations(self, 
                                  risk_level: RiskLevel,
                                  risk_factors: Dict,
-                                 fake_prob: float) -> List[str]:
+                                 fake_prob: float,
+                                 scam_indicators: Dict = None) -> List[str]:
         """Generate actionable recommendations based on risk assessment"""
         recommendations = []
+        
+        # Check for scam indicators first
+        if scam_indicators and scam_indicators.get('indicators'):
+            recommendations.append("🚨 SCAM/FRAUD INDICATORS DETECTED:")
+            for indicator in scam_indicators['indicators'][:5]:
+                recommendations.append(f"   • {indicator}")
         
         # Based on overall risk level
         if risk_level == RiskLevel.CRITICAL:
@@ -202,6 +265,10 @@ class RiskScorer:
         Returns:
             RiskAssessment object with complete analysis
         """
+        # Detect scam indicators first
+        scam_analysis = detect_scam_indicators(text)
+        scam_score = scam_analysis['scam_score']
+        
         # Get fake news prediction
         if self.fake_news_detector and self.fake_news_detector.is_trained:
             prediction, probability = self.fake_news_detector.predict(text)
@@ -211,6 +278,13 @@ class RiskScorer:
             # Default values if detector not available
             fake_pred = 0
             fake_prob = 0.5
+        
+        # Boost fake probability if scam indicators detected
+        if scam_score > 0.3:
+            # Significant scam indicators found
+            adjusted_prob = max(fake_prob, scam_score * 0.8 + fake_prob * 0.2)
+            fake_prob = min(adjusted_prob, 1.0)
+            fake_pred = 1  # Mark as fake if strong scam indicators
         
         # Get sentiment and emotion analysis
         if self.sentiment_analyzer:
@@ -225,11 +299,23 @@ class RiskScorer:
         # Calculate risk score
         risk_score, risk_factors = self.calculate_risk_score(fake_prob, sentiment, emotion)
         
+        # Add scam indicators to risk factors
+        risk_factors['scam_score'] = scam_score
+        risk_factors['scam_indicators'] = scam_analysis['indicators']
+        
+        # Boost risk score if scam detected
+        if scam_score > 0.3:
+            risk_score = min(risk_score + scam_score * 0.3, 1.0)
+        
         # Determine risk level
         risk_level = self.determine_risk_level(risk_score)
         
+        # If scam score is high, escalate risk level
+        if scam_score > 0.5 and risk_level.value not in ['CRITICAL', 'HIGH']:
+            risk_level = RiskLevel.HIGH
+        
         # Generate recommendations
-        recommendations = self.generate_recommendations(risk_level, risk_factors, fake_prob)
+        recommendations = self.generate_recommendations(risk_level, risk_factors, fake_prob, scam_analysis)
         
         return RiskAssessment(
             text=text,

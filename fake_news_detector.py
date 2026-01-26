@@ -8,6 +8,7 @@ import pandas as pd
 from typing import Tuple, Dict, Optional, List
 import joblib
 import os
+import re
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -23,7 +24,174 @@ from sklearn.metrics import (
 from sklearn.pipeline import Pipeline
 from sklearn.calibration import CalibratedClassifierCV
 
+# Optional import for SMOTE (only needed during training)
+try:
+    from imblearn.over_sampling import SMOTE
+    from imblearn.under_sampling import RandomUnderSampler
+    from imblearn.pipeline import Pipeline as ImbPipeline
+    SMOTE_AVAILABLE = True
+except ImportError:
+    SMOTE_AVAILABLE = False
+    print("Warning: imbalanced-learn not installed. SMOTE will not be available.")
+
 from config import MODELS_DIR, MODEL_CONFIG
+
+# Threshold for fake news classification
+FAKE_NEWS_THRESHOLD = 0.42  # Slightly lower to catch more fake news
+
+
+def detect_absurd_claims(text: str) -> dict:
+    """
+    Detect absurd/satirical fake news by checking for unlikely combinations
+    and extreme/impossible claims
+    """
+    if not isinstance(text, str):
+        return {'score': 0.0, 'reason': ''}
+    
+    text_lower = text.lower()
+    score = 0.0
+    reasons = []
+    
+    # ============================================
+    # 1. EXTREME GOVERNMENT/COUNTRY CLAIMS
+    # ============================================
+    # These are impossible or highly exaggerated claims about countries/governments
+    
+    extreme_actions = [
+        # Internet/communication bans
+        (r'(completely|entirely|totally|fully)\s+(banned?|block|shut\s*(down)?|cut\s*off).*?(internet|wifi|mobile|phones?|communication)', 0.85, 'Extreme: Complete internet/communication ban'),
+        (r'(banned?|block|shut\s*down).*?(internet|wifi|mobile).*?(nationwide|entire\s*country|whole\s*country|all\s*of)', 0.85, 'Extreme: Nationwide internet ban'),
+        (r'(internet|wifi|mobile).*?(banned?|block|shut).*?(month|year|forever|permanently|indefinitely)', 0.85, 'Extreme: Long-term internet ban'),
+        
+        # Complete bans on common things
+        (r'(completely|entirely|totally)\s+(banned?|prohibit|outlaw).*?(all\s*)?(cars?|vehicles?|driving)', 0.8, 'Extreme: Complete vehicle ban'),
+        (r'(banned?|prohibit).*?(all\s*)?(schools?|education|universities?|colleges?).*?(nationwide|entire|whole)', 0.8, 'Extreme: Education ban'),
+        (r'(completely|entirely)\s+(banned?|prohibit).*?(women|men|children).*?from', 0.75, 'Extreme: Demographic ban'),
+        
+        # Impossible economic claims
+        (r'(pakistan|india|country).*?(declared?\s*)?(bankruptcy|bankrupt|insolvent)', 0.7, 'Extreme: Country bankruptcy claim'),
+        (r'(gives?\s*away|distribut|free).*?(billion|million|crore).*?(every|all)\s*(citizen|person|people)', 0.85, 'Extreme: Unrealistic money distribution'),
+        
+        # War/conflict exaggerations
+        (r'(declared?\s*war|attack|invade|bomb).*?(today|yesterday|just\s*now)', 0.7, 'Extreme: Sudden war declaration'),
+        (r'(nuclear|atomic)\s*(bomb|attack|strike|war)', 0.8, 'Extreme: Nuclear threat claim'),
+        
+        # Death/disaster exaggerations  
+        (r'(million|thousand)s?\s*(dead|killed|die|death).*?(today|overnight|hours?)', 0.85, 'Extreme: Mass casualty claim'),
+        (r'(entire|whole)\s*(city|country|province).*?(destroyed|wiped|gone|vanished)', 0.8, 'Extreme: Complete destruction claim'),
+        
+        # Government collapse claims
+        (r'(government|parliament|assembly).*?(collapsed?|dissolved?|resigned?\s*en\s*masse)', 0.6, 'Potential: Government collapse claim'),
+        (r'(martial\s*law|emergency|curfew).*?(declared|imposed).*?(nationwide|entire|whole)', 0.6, 'Potential: Nationwide emergency'),
+    ]
+    
+    for pattern, pattern_score, reason in extreme_actions:
+        if re.search(pattern, text_lower):
+            if pattern_score > score:
+                score = pattern_score
+                reasons.append(reason)
+    
+    # Check for "completely/entirely/totally" + extreme action keywords
+    if re.search(r'(completely|entirely|totally|fully)', text_lower):
+        extreme_keywords = ['banned', 'shut down', 'blocked', 'prohibited', 'outlawed', 'closed']
+        for keyword in extreme_keywords:
+            if keyword in text_lower:
+                nationwide_words = ['nationwide', 'entire country', 'whole country', 'all of pakistan', 'all of india', 'entire nation']
+                for nw in nationwide_words:
+                    if nw in text_lower:
+                        score = max(score, 0.85)
+                        if 'Extreme nationwide ban' not in str(reasons):
+                            reasons.append('Extreme nationwide ban detected')
+                        break
+    
+    # ============================================
+    # 2. HIGH-PROFILE POLITICAL FIGURES + MUNDANE
+    # ============================================
+    political_figures = [
+        'prime minister', 'pm ', 'president', 'minister', 'chief minister',
+        'governor', 'general', 'army chief', 'coas', 'cjp', 'chief justice',
+        'nawaz sharif', 'imran khan', 'shehbaz sharif', 'bilawal', 'zardari',
+        'khawaja asif', 'shah mahmood', 'fawad chaudhry', 'maryam nawaz',
+        'defence minister', 'foreign minister', 'finance minister'
+    ]
+    
+    mundane_activities = [
+        'pizza', 'burger', 'restaurant', 'inaugurates shop', 'opens store',
+        'kfc', 'mcdonalds', 'pizza hut', 'dominos', 'food chain',
+        'salon', 'barber', 'gym', 'dance', 'singing', 'tiktok',
+        'wedding', 'party', 'disco', 'club', 'bar'
+    ]
+    
+    has_political_figure = False
+    for figure in political_figures:
+        if figure in text_lower:
+            has_political_figure = True
+            break
+    
+    if has_political_figure:
+        for activity in mundane_activities:
+            if activity in text_lower:
+                score = max(score, 0.8)
+                reasons.append(f"Absurd: Political figure + '{activity}'")
+                break
+    
+    # ============================================
+    # 3. SATIRICAL PATTERNS
+    # ============================================
+    satirical_patterns = [
+        (r'(minister|pm|president).*?(pizza|burger|kfc|restaurant|shop)', 0.7, 'Political figure doing mundane activity'),
+        (r'(inaugurate|launch|open).*?(pizza|burger|restaurant|shop|store)', 0.5, 'Important person at mundane event'),
+        (r'(army|general|military).*?(dance|tiktok|singing|party)', 0.8, 'Military + entertainment'),
+    ]
+    
+    for pattern, pattern_score, reason in satirical_patterns:
+        if re.search(pattern, text_lower):
+            if pattern_score > score:
+                score = pattern_score
+                if reason not in reasons:
+                    reasons.append(reason)
+    
+    # ============================================
+    # 4. TIME-BASED EXAGGERATIONS
+    # ============================================
+    # Claims about very long durations are often fake
+    time_exaggerations = [
+        (r'for\s*(an?\s*)?(entire|whole)\s*(month|year)', 0.7, 'Extreme time duration claim'),
+        (r'(forever|permanently|indefinitely|eternally)', 0.6, 'Permanent action claim'),
+        (r'(never|no\s*one\s*ever|first\s*time\s*in\s*history)', 0.5, 'Historical superlative claim'),
+    ]
+    
+    for pattern, pattern_score, reason in time_exaggerations:
+        if re.search(pattern, text_lower):
+            if pattern_score > score:
+                score = pattern_score
+                if reason not in reasons:
+                    reasons.append(reason)
+    
+    # ============================================
+    # 5. SHORT HEADLINE CHECK
+    # ============================================
+    if len(text.split()) < 15 and score >= 0.5:
+        # Short texts with suspicious patterns are more likely fake
+        score = min(score + 0.1, 0.95)
+        if "Short suspicious headline" not in reasons:
+            reasons.append("Short suspicious headline")
+    
+    return {'score': score, 'reasons': reasons}
+
+
+def detect_fake_news_patterns(text: str) -> dict:
+    """Simple helper - returns minimal score, let the model do the work"""
+    return {'score': 0.0, 'patterns': [], 'category': 'none', 'category_scores': {}}
+
+
+def get_scam_score(text: str) -> float:
+    """
+    Wrapper function for backwards compatibility
+    Returns just the score from pattern detection
+    """
+    result = detect_fake_news_patterns(text)
+    return result['score']
 
 
 class FakeNewsDetector:
@@ -62,34 +230,38 @@ class FakeNewsDetector:
     def _create_model(self):
         """Create the classification model based on model_type"""
         
+        # Use VERY aggressive class weights to penalize missing fake news
+        custom_weights = {0: 1, 1: 5}  # 5x penalty for misclassifying fake as real
+        
         models = {
             'logistic': LogisticRegression(
-                C=1.0,
+                C=0.5,  # More regularization
                 max_iter=1000,
                 random_state=MODEL_CONFIG['random_state'],
-                class_weight='balanced',
+                class_weight=custom_weights,
                 n_jobs=-1
             ),
             'random_forest': RandomForestClassifier(
-                n_estimators=200,
-                max_depth=20,
+                n_estimators=300,
+                max_depth=15,
                 min_samples_split=5,
+                min_samples_leaf=2,
                 random_state=MODEL_CONFIG['random_state'],
-                class_weight='balanced',
+                class_weight=custom_weights,
                 n_jobs=-1
             ),
             'naive_bayes': MultinomialNB(alpha=0.1),
             'svm': CalibratedClassifierCV(
                 LinearSVC(
-                    C=1.0,
+                    C=0.5,
                     max_iter=2000,
                     random_state=MODEL_CONFIG['random_state'],
-                    class_weight='balanced'
+                    class_weight=custom_weights
                 ),
                 cv=3
             ),
             'gradient_boosting': GradientBoostingClassifier(
-                n_estimators=100,
+                n_estimators=150,
                 max_depth=5,
                 learning_rate=0.1,
                 random_state=MODEL_CONFIG['random_state']
@@ -97,31 +269,39 @@ class FakeNewsDetector:
         }
         
         if self.model_type == 'ensemble':
-            # Create ensemble of multiple models
+            # Create ensemble with all models for better coverage
             return VotingClassifier(
                 estimators=[
                     ('lr', models['logistic']),
                     ('rf', models['random_forest']),
                     ('nb', models['naive_bayes']),
+                    ('svm', models['svm']),
                 ],
-                voting='soft',  # Use probability-based voting
+                voting='soft',
+                weights=[2, 2, 1, 1],  # Weight LR and RF higher
                 n_jobs=-1
             )
         
         return models.get(self.model_type, models['logistic'])
     
-    def train(self, X_train: np.ndarray, y_train: np.ndarray) -> Dict:
+    def train(self, X_train: np.ndarray, y_train: np.ndarray, use_smote: bool = True) -> Dict:
         """
-        Train the fake news detection model
+        Train the fake news detection model with class imbalance handling
         
         Args:
             X_train: Training text data
             y_train: Training labels
+            use_smote: Whether to use SMOTE for oversampling minority class
             
         Returns:
             Dictionary with training metrics
         """
         print(f"Training {self.model_type} model...")
+        
+        # Check class distribution
+        unique, counts = np.unique(y_train, return_counts=True)
+        class_dist = dict(zip(unique, counts))
+        print(f"Original class distribution: {class_dist}")
         
         # Create and fit vectorizer
         self.vectorizer = self._create_vectorizer()
@@ -130,6 +310,34 @@ class FakeNewsDetector:
         
         print(f"Vocabulary size: {len(self.feature_names)}")
         print(f"Feature matrix shape: {X_train_vectorized.shape}")
+        
+        # Apply SMOTE for oversampling if enabled and there's class imbalance
+        if use_smote and SMOTE_AVAILABLE and len(class_dist) == 2:
+            minority_class = min(class_dist, key=class_dist.get)
+            majority_class = max(class_dist, key=class_dist.get)
+            
+            if class_dist[minority_class] < class_dist[majority_class] * 0.9:
+                print("\nApplying AGGRESSIVE SMOTE to fully balance classes...")
+                try:
+                    # Use SMOTE to oversample minority class to 100% of majority
+                    smote = SMOTE(
+                        sampling_strategy=1.0,  # Make classes EQUAL
+                        random_state=MODEL_CONFIG['random_state'],
+                        k_neighbors=5
+                    )
+                    X_train_resampled, y_train_resampled = smote.fit_resample(
+                        X_train_vectorized, y_train
+                    )
+                    
+                    # Update distribution info
+                    unique_new, counts_new = np.unique(y_train_resampled, return_counts=True)
+                    new_dist = dict(zip(unique_new, counts_new))
+                    print(f"Resampled class distribution: {new_dist}")
+                    
+                    X_train_vectorized = X_train_resampled
+                    y_train = y_train_resampled
+                except Exception as e:
+                    print(f"SMOTE failed, using original data: {e}")
         
         # Create and train model
         self.model = self._create_model()
@@ -223,9 +431,32 @@ class FakeNewsDetector:
         # Transform texts
         X_vectorized = self.vectorizer.transform(texts)
         
-        # Get predictions and probabilities
-        predictions = self.model.predict(X_vectorized)
-        probabilities = self.model.predict_proba(X_vectorized)[:, 1]
+        # Get probabilities from model
+        base_probabilities = self.model.predict_proba(X_vectorized)[:, 1]
+        
+        # Apply absurd claim detection
+        final_probabilities = []
+        for i, text in enumerate(texts):
+            base_prob = base_probabilities[i]
+            
+            # Check for absurd/satirical claims
+            absurd_check = detect_absurd_claims(text)
+            absurd_score = absurd_check['score']
+            
+            if absurd_score > 0.5:
+                # High absurdity detected - override with absurd score
+                final_prob = max(base_prob, absurd_score)
+            elif absurd_score > 0.3:
+                # Moderate absurdity - blend
+                final_prob = base_prob * 0.4 + absurd_score * 0.6
+            else:
+                # No absurdity - use model
+                final_prob = base_prob
+            
+            final_probabilities.append(final_prob)
+        
+        probabilities = np.array(final_probabilities)
+        predictions = (probabilities > FAKE_NEWS_THRESHOLD).astype(int)
         
         return predictions, probabilities
     

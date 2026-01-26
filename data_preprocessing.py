@@ -21,7 +21,7 @@ try:
 except ImportError:
     NLTK_AVAILABLE = False
 
-from config import FAKE_NEWS_FILE, REAL_NEWS_FILE, MIN_TEXT_LENGTH
+from config import DATASET_FILE, MIN_TEXT_LENGTH, BINARY_LABEL_MAPPING, RATING_CATEGORIES
 
 
 class TextPreprocessor:
@@ -127,69 +127,81 @@ class TextPreprocessor:
 
 
 class DataLoader:
-    """Handles loading and preparing the dataset"""
+    """Handles loading and preparing the Pakistani dataset"""
     
-    def __init__(self, fake_news_path: str = FAKE_NEWS_FILE, 
-                 real_news_path: str = REAL_NEWS_FILE):
-        self.fake_news_path = fake_news_path
-        self.real_news_path = real_news_path
+    def __init__(self, dataset_path: str = DATASET_FILE):
+        self.dataset_path = dataset_path
         self.preprocessor = TextPreprocessor()
     
-    def load_data(self) -> Tuple[pd.DataFrame, pd.DataFrame]:
-        """Load fake and real news datasets"""
-        print("Loading datasets...")
+    def load_data(self) -> pd.DataFrame:
+        """Load the Pakistani consolidated dataset"""
+        print("Loading Pakistani dataset...")
         
-        # Read CSV with proper handling for multi-line text fields
+        # Read CSV with proper handling
         try:
-            fake_df = pd.read_csv(self.fake_news_path, 
-                                  encoding='utf-8', 
-                                  on_bad_lines='skip',
-                                  engine='python')
+            df = pd.read_csv(self.dataset_path, 
+                            encoding='utf-8', 
+                            on_bad_lines='skip',
+                            engine='python')
         except:
-            fake_df = pd.read_csv(self.fake_news_path, 
-                                  encoding='latin-1', 
-                                  on_bad_lines='skip',
-                                  engine='python')
+            df = pd.read_csv(self.dataset_path, 
+                            encoding='latin-1', 
+                            on_bad_lines='skip',
+                            engine='python')
         
-        try:
-            real_df = pd.read_csv(self.real_news_path,
-                                  encoding='utf-8',
-                                  on_bad_lines='skip', 
-                                  engine='python')
-        except:
-            real_df = pd.read_csv(self.real_news_path,
-                                  encoding='latin-1',
-                                  on_bad_lines='skip',
-                                  engine='python')
+        print(f"Total samples loaded: {len(df)}")
         
-        print(f"Fake news samples: {len(fake_df)}")
-        print(f"Real news samples: {len(real_df)}")
-        
-        return fake_df, real_df
+        return df
     
     def prepare_dataset(self, sample_size: Optional[int] = None) -> pd.DataFrame:
-        """Prepare combined dataset for training"""
-        fake_df, real_df = self.load_data()
+        """Prepare dataset for training"""
+        df = self.load_data()
         
-        # Add labels
-        fake_df['label'] = 1  # 1 = Fake
-        real_df['label'] = 0  # 0 = Real
+        # Identify text column (could be 'Text', 'Title', or 'Content')
+        text_cols = ['Text', 'Title', 'Content']
+        available_text_cols = [col for col in text_cols if col in df.columns]
         
-        # Combine datasets
-        df = pd.concat([fake_df, real_df], ignore_index=True)
+        if not available_text_cols:
+            raise ValueError(f"No text column found. Available columns: {df.columns.tolist()}")
         
-        # Sample if specified (for faster development/testing)
+        # Combine available text columns
+        df['combined_text'] = ''
+        for col in available_text_cols:
+            df['combined_text'] = df['combined_text'] + ' ' + df[col].fillna('')
+        
+        # Get the rating column
+        rating_col = 'Textual Rating'
+        if rating_col not in df.columns:
+            raise ValueError(f"Rating column '{rating_col}' not found")
+        
+        # Clean and normalize ratings
+        df['rating_clean'] = df[rating_col].fillna('').str.lower().str.strip()
+        
+        # Show rating distribution before filtering
+        print(f"\nOriginal rating distribution:")
+        print(df['rating_clean'].value_counts().head(15))
+        
+        # Map to binary labels
+        df['label'] = df['rating_clean'].map(BINARY_LABEL_MAPPING)
+        
+        # Keep only rows with valid labels
+        df = df.dropna(subset=['label'])
+        df['label'] = df['label'].astype(int)
+        
+        # Also store the risk score for multi-class use
+        df['risk_score'] = df['rating_clean'].map(RATING_CATEGORIES).fillna(0.5)
+        
+        print(f"\nAfter label mapping: {len(df)} samples")
+        print(f"Label distribution:")
+        print(df['label'].value_counts())
+        
+        # Sample if specified
         if sample_size and sample_size < len(df):
             df = df.sample(n=sample_size, random_state=42)
-        
-        # Select relevant columns
-        df = df[['id', 'title', 'text', 'label']].copy()
-        
-        # Combine title and text for analysis
-        df['combined_text'] = df['title'].fillna('') + ' ' + df['text'].fillna('')
+            print(f"Sampled to {sample_size} samples")
         
         # Clean text
-        print("Cleaning text data...")
+        print("\nCleaning text data...")
         df['cleaned_text'] = df['combined_text'].apply(self.preprocessor.clean_text)
         
         # Filter out very short texts
@@ -202,10 +214,15 @@ class DataLoader:
         )
         df = pd.concat([df, features_df], axis=1)
         
+        # Keep relevant columns
+        df = df[['combined_text', 'cleaned_text', 'label', 'risk_score', 'rating_clean',
+                 'char_count', 'word_count', 'sentence_count', 'exclamation_count',
+                 'question_count', 'caps_ratio', 'avg_word_length', 'sensational_word_count']].copy()
+        
         # Shuffle dataset
         df = df.sample(frac=1, random_state=42).reset_index(drop=True)
         
-        print(f"Final dataset size: {len(df)}")
+        print(f"\nFinal dataset size: {len(df)}")
         print(f"Label distribution:\n{df['label'].value_counts()}")
         
         return df
